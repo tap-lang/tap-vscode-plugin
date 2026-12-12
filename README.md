@@ -7,11 +7,15 @@ VS Code extension for the tap programming language.
 - Syntax highlighting for `.tp` and `.tap` files, including `struct`, `enum`,
   `const`, `extern`, `while`, `match`, and `sizeof`, plus type annotations and
   user-defined type names
-- Line and block comments, bracket matching, auto-closing pairs, indentation, and folding markers
+- Line and block comments, bracket matching, auto-closing pairs, indentation, and folding
 - Snippets for functions, imports, variables, conditions, loops, and print calls
 - Commands for compiling and running the active file, emitting LLVM IR, lexing, and parsing
-- Compiler diagnostics in the VS Code Problems panel for common `file:line:column: error: message` output
-- Go to definition, find references, file outline, and workspace symbol search
+- Compiler diagnostics in the VS Code Problems panel, refreshed by `tap check`
+  whenever a file is opened or saved
+- Language Server backed navigation: cross-file go to definition, find
+  references, hover with compiler signatures, completion, signature help,
+  rename, document highlight, file outline, workspace symbol search, and code
+  folding
 - A `$tap` problem matcher for VS Code tasks
 
 ## Commands
@@ -24,7 +28,9 @@ VS Code extension for the tap programming language.
 
 Set `tap.executablePath` if the compiler is not available as `tap` on your `PATH`.
 All command argument lists are configurable. The source file path is appended
-automatically.
+automatically: Compile runs `tap <file>`, while Run goes through the compiler's
+`run` subcommand (`tap run <file>`) so the program is built and executed in one
+step.
 
 ```json
 {
@@ -34,48 +40,78 @@ automatically.
     "tap.environment": {},
     "tap.compileArgs": [],
     "tap.runArgs": ["run"],
-    "tap.emitIRArgs": ["-ir"],
+    "tap.emitIRArgs": ["-emit-llvm-ir"],
     "tap.lexArgs": ["-lex"],
     "tap.parseArgs": ["-parse"],
     "tap.enableDiagnostics": true,
     "tap.clearDiagnosticsOnRun": true,
+    "tap.enableLanguageServer": true,
     "tap.enableNavigation": true,
     "tap.indexExclude": "**/build/**"
 }
 ```
 
+`tap.emitIRArgs` defaults to `-emit-llvm-ir`, which writes `output.ll` in the working
+directory. Add `-o` with a path to change the destination.
+
 ## Navigation
 
-The extension indexes `fn`, `let`, `const`, `struct`, and `enum` declarations in
-every `.tp` and `.tap` file in the workspace, which powers:
+Navigation is provided by a **Language Server** that reads the compiler's
+`tap --dump-symbols` output. It builds a workspace-wide index of declarations,
+identifier occurrences, import aliases and module paths, so it resolves
+cross-file references:
 
-- `F12` or `Ctrl+click` — go to definition, including `struct` and `enum` types
-- `Go to Type Definition` — jump from a variable to its declared type
-- `Shift+F12` — find all references
+- `F12` or `Ctrl+click` — go to definition, including imported functions and
+  types (`math.square` resolves through `import std.math`)
+- `Shift+F12` — find all references across the workspace
+- Hover — compiler signatures (for example `fn main(): i32`), struct / enum
+  members, and prelude builtins such as `print` and `unwrap`
+- Completion — keywords, builtin functions/types, declarations and local
+  variables in the file, and module members after `alias.` (triggered by typing
+  or `.`)
+- Signature help — parameter signatures while typing a call, with the active
+  parameter highlighted (triggered by `(` and `,`)
+- Rename — `F2` renames a declaration and every reference across the workspace;
+  local symbols stay within their function, and builtins are refused
+- Document highlight — highlights the declaration and all uses of the symbol
+  under the cursor in the current file
+- Folding — `Ctrl+Shift+[` folds brace blocks, block comments, comment blocks,
+  and `import` groups
 - `Ctrl+Shift+O` — file outline and breadcrumbs
 - `Ctrl+T` — workspace symbol search
-- Hover — a variable shows its type annotation and the definition of that type; a
-  function shows its signature; a parameter shows `name: type`. Builtin functions
-  and types also get a hover.
 
-Type annotations are read from `let` and `const` declarations, so a variable
-declared as `let point: Point` jumps to `struct Point`. Builtin types such as
-`i32` and `string` have no declaration; jumping on one shows a status bar hint.
+The server needs a compiler built with `--dump-symbols` support; set
+`tap.executablePath` accordingly. If the compiler cannot be started, the
+extension automatically falls back to the built-in regex index and shows a
+warning. Set `tap.enableLanguageServer` to `false` to always use that index.
 
-Comments and string literals are skipped, so declarations inside them are not
-indexed. Builtin names such as `print` have no definition; jumping on one shows
-a status bar hint instead. Set `tap.enableNavigation` to `false` to turn all of
-this off, and `tap.indexExclude` to change which files are indexed.
+In fallback mode, `tap.enableNavigation` turns navigation on or off and
+`tap.indexExclude` selects which files are indexed. The built-in index reads
+`fn`, `let`, `const`, `struct`, `enum`, and `trait` declarations with regular
+expressions; it does not resolve import aliases or qualified names.
 
-If your compiler emits diagnostics in one of these common formats, they are
-shown in the Problems panel:
+## Diagnostics
+
+Diagnostics come from `tap check` (no output files, no linking) and appear in
+the Problems panel as soon as a file is opened or saved. The compiler prints
+each error with its location and a source snippet:
 
 ```text
-path/to/file.tp:3:12: error: expected expression
-path/to/file.tp(3,12): warning: unused value
-line 3, column 12: error: expected expression
-error: standard library prelude.tp not found
+error: expected token `;`, but got `identifier`
+--> tests/compile-fail/parser/blank_lines.tp:7:5
+    5  fn main() {
+    6      let n = 10
+->  7      print(n);
+    8  }
 ```
+
+Messages without a location (for example a missing prelude) are attached to the
+top of the checked file. Set `tap.enableDiagnostics` to `false` to turn this off.
+Diagnostics require a compiler with the `check` subcommand; with an older
+compiler the server stays quiet instead of reporting the rejected arguments as
+source errors. When the language server is disabled, the compiler commands
+publish diagnostics themselves and also understand older single-line formats
+(`file:line:col: error: message`, `file(line,col): error: message`).
 
 ## Build and Run
 
@@ -84,14 +120,20 @@ TypeScript compile step before running.
 
 ### Prerequisites
 
-- VS Code 1.46.0 or newer
+- VS Code 1.67.0 or newer
 - Node.js and npm
 - The tap compiler, available as `tap` on `PATH` or configured with
   `tap.executablePath`
 
+The extension needs its npm dependencies (`npm install`) and a bundled language
+server (`npm run build:server`, which esbuild writes to `server/out/server.js`).
+`vsce package` runs that build step automatically; when running from source,
+run it yourself — without the bundle the extension falls back to the built-in
+regex index and says so in a warning.
+
 ### Debug in VS Code
 
-1. Open this folder in VS Code.
+1. Open this folder in VS Code and run `npm install && npm run build:server`.
 2. Press `F5`, or run `Run and Debug: Start Debugging`.
 3. A new Extension Development Host window opens.
 4. Open a `.tp` or `.tap` file in that window to test highlighting, snippets,
@@ -117,7 +159,7 @@ vsce package
 This creates a file like:
 
 ```text
-tap-vscode-plugin-0.1.1.vsix
+tap-vscode-plugin-0.2.6.vsix
 ```
 
 ### Install the Packaged Extension
@@ -125,7 +167,7 @@ tap-vscode-plugin-0.1.1.vsix
 Install the generated VSIX from the command line:
 
 ```bash
-code --install-extension tap-vscode-plugin-0.1.0.vsix
+code --install-extension tap-vscode-plugin-0.2.6.vsix
 ```
 
 You can also install it from VS Code with `Extensions: Install from VSIX...`.
@@ -157,7 +199,8 @@ extension environment:
 
 ### Use the Problem Matcher in Tasks
 
-You can also use the bundled `$tap` problem matcher from `.vscode/tasks.json`:
+The extension already publishes diagnostics on its own, so a build task needs no
+problem matcher:
 
 ```json
 {
@@ -168,12 +211,18 @@ You can also use the bundled `$tap` problem matcher from `.vscode/tasks.json`:
             "type": "shell",
             "command": "tap",
             "args": ["${file}"],
-            "problemMatcher": "$tap",
+            "problemMatcher": [],
             "group": "build"
         }
     ]
 }
 ```
+
+A `$tap` matcher is still contributed for one-line output of the form
+`path:line:col: error: message` (older compilers and wrappers). It cannot match
+the compiler's current three-line format — the message comes first and the
+`--> path:line:col` line follows, which VS Code's multi-line matchers do not
+support — so use the Problems panel from the extension for that.
 
 ## Example
 
@@ -182,7 +231,7 @@ import std.math;
 
 fn main(): i32 {
     let value: i32 = math.square(5);
-    print("%d\n", value);
+    print("{}\n", value);
     return 0;
 }
 ```

@@ -1,9 +1,13 @@
 "use strict";
 
 const childProcess = require("child_process");
+const fs = require("fs");
 const path = require("path");
 const vscode = require("vscode");
 const symbols = require("./symbols");
+const diagnosticParser = require("./diagnostics");
+const folding = require("./folding");
+const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 const DIAGNOSTIC_SOURCE = "tap";
 const COMMANDS = [
@@ -23,7 +27,7 @@ const COMMANDS = [
         id: "tap.emitIR",
         label: "Emit LLVM IR",
         configKey: "emitIRArgs",
-        defaultArgs: ["-ir"]
+        defaultArgs: ["-emit-llvm-ir"]
     },
     {
         id: "tap.lexFile",
@@ -41,6 +45,7 @@ const COMMANDS = [
 
 let outputChannel;
 let diagnosticCollection;
+let languageClient;
 
 function activate(context) {
     outputChannel = vscode.window.createOutputChannel("tap");
@@ -55,10 +60,91 @@ function activate(context) {
         );
     }
 
-    symbols.registerNavigation(context);
+    startLanguageServices(context);
 }
 
-function deactivate() {}
+// 语言服务默认走 Language Server（数据来自编译器 dump）；编译器不可用时
+// 自动回退到内置的正则索引，保证没有配置 tap.executablePath 时仍可用。
+function startLanguageServices(context) {
+    const config = vscode.workspace.getConfiguration("tap");
+    const useLanguageServer = config.get("enableLanguageServer", true);
+    const executablePath = config.get("executablePath", "tap");
+    const executable = typeof executablePath === "string" ? executablePath.trim() : "tap";
+
+    const serverModule = context.asAbsolutePath(path.join("server", "out", "server.js"));
+    // 从源码调试时 bundle 可能还没构建（npm run build:server），缺了它就别起
+    // LanguageClient —— 否则用户只会看到一条 module not found 的报错。
+    const bundleReady = fs.existsSync(serverModule);
+
+    if (useLanguageServer && bundleReady && executable && compilerAvailable(executable)) {
+        const serverOptions = {
+            run: { module: serverModule, transport: TransportKind.ipc },
+            debug: {
+                module: serverModule,
+                transport: TransportKind.ipc,
+                options: { execArgv: ["--nolazy", "--inspect=6009"] }
+            }
+        };
+        const clientOptions = {
+            documentSelector: [{ scheme: "file", language: "tap" }],
+            synchronize: {
+                fileEvents: vscode.workspace.createFileSystemWatcher("**/*.{tp,tap}")
+            }
+        };
+
+        languageClient = new LanguageClient(
+            "tapLanguageServer",
+            "Tap Language Server",
+            serverOptions,
+            clientOptions
+        );
+        context.subscriptions.push(languageClient.start());
+        return;
+    }
+
+    if (useLanguageServer) {
+        vscode.window.showWarningMessage(
+            bundleReady
+                ? "tap: Language Server 未启动（找不到可用的 tap 编译器），已使用内置符号索引。"
+                : "tap: 语言服务器未构建（先运行 npm run build:server），已使用内置符号索引。"
+        );
+    }
+    if (config.get("enableNavigation", true)) {
+        symbols.registerNavigation(context);
+    }
+    registerFolding(context);
+}
+
+// 折叠范围不需要符号索引（纯文本扫描），语言服务器缺席时也要可用。
+function registerFolding(context) {
+    const provider = vscode.languages.registerFoldingRangeProvider({ language: "tap" }, {
+        provideFoldingRanges(document) {
+            return folding.foldingRanges(document.getText())
+                .map((range) => new vscode.FoldingRange(range.startLine, range.endLine, range.kind));
+        }
+    });
+    context.subscriptions.push(provider);
+}
+
+function compilerAvailable(executable) {
+    try {
+        const result = childProcess.spawnSync(executable, ["--version"], {
+            timeout: 2000,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"]
+        });
+        return !result.error && result.status === 0;
+    } catch (_error) {
+        return false;
+    }
+}
+
+async function deactivate() {
+    if (languageClient) {
+        await languageClient.stop();
+        languageClient = undefined;
+    }
+}
 
 async function getSourceFile(resourceUri) {
     if (resourceUri && resourceUri.scheme === "file") {
@@ -250,144 +336,46 @@ function updateDiagnostics(output, sourceUri, cwd) {
         return;
     }
 
+    // 语言服务器在 didOpen / didSave 自己发布诊断，扩展侧不再重复发布，
+    // 否则同一条错误会被两边各写一次，后发布的覆盖前一条。
+    if (languageClient) return;
+
     if (config.get("clearDiagnosticsOnRun", true)) {
         diagnosticCollection.clear();
     }
+    publishDiagnostics(output, sourceUri, cwd);
+}
 
-    const diagnosticsByFile = parseDiagnostics(output, sourceUri, cwd);
-    for (const [uriString, diagnostics] of diagnosticsByFile.entries()) {
-        diagnosticCollection.set(vscode.Uri.parse(uriString), diagnostics);
+// 编译器输出形如 `error: ...` + `--> 文件:行:列` + 源码片段，
+// 解析交给 diagnostics.js（与语言服务器共用同一份实现）。
+function publishDiagnostics(output, sourceUri, cwd) {
+    const byFile = diagnosticParser.groupByFile(output, {
+        sourcePath: sourceUri.fsPath,
+        cwd,
+        readLines: (filePath) => {
+            const key = vscode.Uri.file(filePath).toString();
+            const document = vscode.workspace.textDocuments.find(
+                (candidate) => candidate.uri.toString() === key);
+            return document ? document.getText().split(/\r?\n/) : undefined;
+        }
+    });
+
+    for (const [filePath, entries] of byFile) {
+        const uri = vscode.Uri.file(filePath);
+        const diagnostics = entries.map((entry) => {
+            const range = new vscode.Range(
+                entry.range.start.line, entry.range.start.character,
+                entry.range.end.line, entry.range.end.character);
+            const diagnostic = new vscode.Diagnostic(
+                range,
+                entry.message || "tap error",
+                severityFromText(entry.severity)
+            );
+            diagnostic.source = DIAGNOSTIC_SOURCE;
+            return diagnostic;
+        });
+        diagnosticCollection.set(uri, diagnostics);
     }
-}
-
-function parseDiagnostics(output, sourceUri, cwd) {
-    const diagnosticsByFile = new Map();
-
-    for (const line of output.split(/\r?\n/)) {
-        const diagnostic = parseDiagnosticLine(line, sourceUri, cwd);
-        if (!diagnostic) continue;
-
-        const uriString = diagnostic.uri.toString();
-        const diagnostics = diagnosticsByFile.get(uriString) || [];
-        diagnostics.push(diagnostic.diagnostic);
-        diagnosticsByFile.set(uriString, diagnostics);
-    }
-
-    return diagnosticsByFile;
-}
-
-function parseDiagnosticLine(line, sourceUri, cwd) {
-    const trimmed = line.trim();
-    if (!trimmed) return undefined;
-
-    const location = parseFileLocationDiagnostic(trimmed, sourceUri, cwd)
-        || parseParenthesizedLocationDiagnostic(trimmed, sourceUri, cwd)
-        || parseCurrentFileDiagnostic(trimmed, sourceUri)
-        || parseSeverityOnlyDiagnostic(trimmed, sourceUri);
-
-    if (!location) return undefined;
-
-    const range = createDiagnosticRange(location.uri, location.line, location.column);
-    const diagnostic = new vscode.Diagnostic(
-        range,
-        location.message || trimmed,
-        severityFromText(location.severity)
-    );
-    diagnostic.source = DIAGNOSTIC_SOURCE;
-
-    return {
-        uri: location.uri,
-        diagnostic
-    };
-}
-
-function parseFileLocationDiagnostic(line, sourceUri, cwd) {
-    const match = line.match(/^(.*?):(\d+)(?::(\d+))?(?::|\s+-)\s*(error|warning|info|note)\s*:?\s*(.+)$/i);
-    if (!match) return undefined;
-
-    const uri = resolveDiagnosticUri(match[1], sourceUri, cwd);
-    if (!uri) return undefined;
-
-    return {
-        uri,
-        line: Number(match[2]),
-        column: match[3] ? Number(match[3]) : 1,
-        severity: match[4],
-        message: match[5]
-    };
-}
-
-function parseParenthesizedLocationDiagnostic(line, sourceUri, cwd) {
-    const match = line.match(/^(.*?)\((\d+)(?:,(\d+))?\)\s*:?\s*(error|warning|info|note)\s*:?\s*(.+)$/i);
-    if (!match) return undefined;
-
-    const uri = resolveDiagnosticUri(match[1], sourceUri, cwd);
-    if (!uri) return undefined;
-
-    return {
-        uri,
-        line: Number(match[2]),
-        column: match[3] ? Number(match[3]) : 1,
-        severity: match[4],
-        message: match[5]
-    };
-}
-
-function parseCurrentFileDiagnostic(line, sourceUri) {
-    const match = line.match(/^line\s+(\d+)(?:\s*[:,]\s*(?:column|col)?\s*(\d+))?\s*:?\s*(error|warning|info|note)\s*:?\s*(.+)$/i);
-    if (!match) return undefined;
-
-    return {
-        uri: sourceUri,
-        line: Number(match[1]),
-        column: match[2] ? Number(match[2]) : 1,
-        severity: match[3],
-        message: match[4]
-    };
-}
-
-function parseSeverityOnlyDiagnostic(line, sourceUri) {
-    const match = line.match(/^(error|warning|info|note)\s*:?\s*(.+)$/i);
-    if (!match) return undefined;
-
-    return {
-        uri: sourceUri,
-        line: 1,
-        column: 1,
-        severity: match[1],
-        message: match[2]
-    };
-}
-
-function resolveDiagnosticUri(fileName, sourceUri, cwd) {
-    const normalizedFileName = fileName.trim();
-    if (!normalizedFileName || normalizedFileName === "<stdin>") {
-        return undefined;
-    }
-
-    if (normalizedFileName === path.basename(sourceUri.fsPath)) {
-        return sourceUri;
-    }
-
-    const absolutePath = path.isAbsolute(normalizedFileName)
-        ? normalizedFileName
-        : path.resolve(cwd, normalizedFileName);
-    return vscode.Uri.file(absolutePath);
-}
-
-function createDiagnosticRange(uri, oneBasedLine, oneBasedColumn) {
-    const line = Math.max(oneBasedLine - 1, 0);
-    const column = Math.max(oneBasedColumn - 1, 0);
-    const document = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === uri.toString());
-
-    if (!document || line >= document.lineCount) {
-        return new vscode.Range(line, column, line, column + 1);
-    }
-
-    const lineText = document.lineAt(line).text;
-    const start = Math.min(column, lineText.length);
-    const end = Math.min(start + 1, lineText.length);
-    return new vscode.Range(line, start, line, end);
 }
 
 function severityFromText(value) {

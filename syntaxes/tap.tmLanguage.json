@@ -13,6 +13,9 @@
             "include": "#strings"
         },
         {
+            "include": "#characters"
+        },
+        {
             "include": "#numbers"
         },
         {
@@ -23,6 +26,9 @@
         },
         {
             "include": "#types"
+        },
+        {
+            "include": "#builtins"
         },
         {
             "include": "#functions"
@@ -91,7 +97,22 @@
             "patterns": [
                 {
                     "name": "constant.character.escape.tap",
-                    "match": "\\\\([\\\\\"nrt0]|x[0-9A-Fa-f]{2}|.)"
+                    "match": "\\\\(?:[\\\\\"/nrtbfv0']|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\}|\\n)"
+                },
+                {
+                    "name": "constant.other.placeholder.tap",
+                    "match": "\\{\\}|\\{[A-Za-z_][A-Za-z0-9_]*\\}"
+                }
+            ]
+        },
+        "characters": {
+            "name": "string.quoted.single.tap",
+            "begin": "'",
+            "end": "'",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.tap",
+                    "match": "\\\\(?:[\\\\\"/nrtbfv0']|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\})"
                 }
             ]
         },
@@ -99,11 +120,27 @@
             "patterns": [
                 {
                     "name": "constant.numeric.float.tap",
-                    "match": "\\b[0-9]+\\.[0-9]+\\b"
+                    "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?\\b"
+                },
+                {
+                    "name": "constant.numeric.float.tap",
+                    "match": "\\b[0-9][0-9_]*[eE][+-]?[0-9]+\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.hex.tap",
+                    "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.octal.tap",
+                    "match": "\\b0[oO][0-7_]+\\b"
+                },
+                {
+                    "name": "constant.numeric.integer.binary.tap",
+                    "match": "\\b0[bB][01_]+\\b"
                 },
                 {
                     "name": "constant.numeric.integer.tap",
-                    "match": "\\b[0-9]+\\b"
+                    "match": "\\b[0-9][0-9_]*\\b"
                 }
             ]
         },
@@ -121,7 +158,7 @@
                     }
                 },
                 {
-                    "match": "\\b(struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+                    "match": "\\b(struct|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
                     "captures": {
                         "1": {
                             "name": "keyword.declaration.tap"
@@ -132,7 +169,29 @@
                     }
                 },
                 {
-                    "match": "(:[ \\t]*)([A-Za-z_][A-Za-z0-9_]*)",
+                    "match": "\\b(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.declaration.tap"
+                        },
+                        "2": {
+                            "name": "entity.name.type.tap"
+                        }
+                    }
+                },
+                {
+                    "match": "\\b(const)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*:)",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.declaration.tap"
+                        },
+                        "2": {
+                            "name": "constant.other.tap"
+                        }
+                    }
+                },
+                {
+                    "match": "(:\\s*)((?:&\\s*mut\\s+|&\\s*|\\*\\s*)?[A-Za-z_][A-Za-z0-9_]*(?:<[^>]*>)?)",
                     "captures": {
                         "1": {
                             "name": "keyword.operator.tap"
@@ -143,12 +202,16 @@
                     }
                 },
                 {
-                    "match": "\\b([A-Z][A-Za-z0-9_]*)[ \\t]*(?=\\{)",
+                    "match": "\\b([A-Z][A-Za-z0-9_]*)(?=\\s*(?:\\{|<|\\.))",
                     "captures": {
                         "1": {
                             "name": "storage.type.tap"
                         }
                     }
+                },
+                {
+                    "name": "variable.language.self.tap",
+                    "match": "\\bself\\b"
                 }
             ]
         },
@@ -160,37 +223,33 @@
                 },
                 {
                     "name": "keyword.declaration.tap",
-                    "match": "\\b(fn|let|const|struct|enum|extern|import|as)\\b"
+                    "match": "\\b(fn|let|const|struct|enum|extern|import|as|pub|trait|impl)\\b"
                 },
                 {
                     "name": "keyword.other.tap",
-                    "match": "\\b(sizeof)\\b"
+                    "match": "\\b(sizeof|mut)\\b"
                 },
                 {
-                    "name": "support.function.builtin.tap",
-                    "match": "\\b(print|min|max|abs|square)\\b"
-                },
-                {
-                    "name": "constant.language.boolean.tap",
-                    "match": "\\b(true|false)\\b"
+                    "name": "constant.language.tap",
+                    "match": "\\b(true|false|null)\\b"
                 }
             ]
         },
         "types": {
             "name": "storage.type.tap",
-            "match": "\\b(int|uint|i8|u8|i16|u16|i32|u32|i64|u64|i128|u128|float|f32|f64|bool|string|array)\\b"
+            "match": "\\b(int|uint|i8|u8|i16|u16|i32|u32|i64|u64|i128|u128|f32|f64|bool|char|String|c_string)\\b"
+        },
+        "builtins": {
+            "name": "support.function.builtin.tap",
+            "match": "\\b(print|panic|exit|is_ok|is_err|unwrap_or|unwrap|expect)(?=\\s*\\()"
         },
         "functions": {
-            "patterns": [
-                {
-                    "name": "support.function.call.tap",
-                    "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
-                }
-            ]
+            "name": "support.function.call.tap",
+            "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
         },
         "operators": {
             "name": "keyword.operator.tap",
-            "match": "(=>|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|[+\\-*/%!<>&=.:;,])"
+            "match": "(=>|\\.\\.\\.|<<|>>|==|!=|<=|>=|&&|\\|\\||\\+\\+|--|[+\\-*/%!<>&|^~=.:;?,])"
         }
     }
 }

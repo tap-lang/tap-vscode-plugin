@@ -63,7 +63,7 @@
     },
     "Print": {
         "prefix": "print",
-        "body": "print(\"${1:%d\\\\n}\", ${2:value});",
-        "description": "Print values"
+        "body": "print(\"{}\\\\n\", ${1:value});",
+        "description": "Print values with {} placeholders (use {name} to capture a variable); for %d/%x use std.io.printf"
     }
 }

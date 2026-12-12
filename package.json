@@ -3,14 +3,18 @@
     "displayName": "Tap Language Support",
     "publisher": "heropoo",
     "description": "Language support and compiler commands for the tap programming language.",
-    "version": "0.1.0",
+    "version": "0.2.6",
     "repository": {
         "type": "git",
         "url": "https://github.com/heropoo/tap-vscode-plugin"
     },
     "homepage": "https://github.com/heropoo/tap-vscode-plugin/blob/main/README.md",
     "engines": {
-        "vscode": "^1.46.0"
+        "vscode": "^1.67.0"
+    },
+    "scripts": {
+        "build:server": "esbuild server/server.js --bundle --platform=node --target=node14 --outfile=server/out/server.js",
+        "vscode:prepublish": "npm run build:server"
     },
     "categories": [
         "Programming Languages"
@@ -81,7 +85,7 @@
                 "tap.emitIRArgs": {
                     "type": "array",
                     "default": [
-                        "-ir"
+                        "-emit-llvm-ir"
                     ],
                     "items": {
                         "type": "string"
@@ -108,10 +112,15 @@
                     },
                     "description": "Arguments passed when running tap: Parse File. The source file path is appended automatically."
                 },
+                "tap.enableLanguageServer": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Use the tap Language Server (backed by compiler symbol dumps) for go to definition, find references, hover, and outline. Disable to fall back to the built-in regex-based navigation."
+                },
                 "tap.enableNavigation": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Enable go to definition, find references, and symbol search for tap files."
+                    "description": "Enable the built-in regex-based navigation. Only used when tap.enableLanguageServer is false."
                 },
                 "tap.indexExclude": {
                     "type": "string",
@@ -121,12 +130,12 @@
                 "tap.enableDiagnostics": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Parse tap compiler output and publish matching diagnostics to the Problems panel."
+                    "description": "Publish tap diagnostics to the Problems panel. The language server runs `tap check` when a file is opened or saved; the compiler commands publish diagnostics themselves when the language server is disabled."
                 },
                 "tap.clearDiagnosticsOnRun": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Clear previous tap diagnostics before publishing diagnostics from a new compiler run."
+                    "description": "Clear previous tap diagnostics before publishing diagnostics from a new compiler run. Only used when the language server is disabled (the server keeps its own state)."
                 }
             }
         },
@@ -245,5 +254,14 @@
                 }
             }
         ]
+    },
+    "dependencies": {
+        "vscode-languageclient": "^8.1.0",
+        "vscode-languageserver": "^8.1.0",
+        "vscode-languageserver-textdocument": "^1.0.16",
+        "vscode-uri": "^3.2.0"
+    },
+    "devDependencies": {
+        "esbuild": "^0.21.5"
     }
 }

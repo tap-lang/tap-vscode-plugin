@@ -3,3 +3,4 @@ node_modules
 *.log
 
 .workbuddy-ai/
+.workbuddy/

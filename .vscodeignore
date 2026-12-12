@@ -1,3 +1,7 @@
 .vscode/**
 .vscode-test/**
 .gitignore
+.workbuddy/**
+*.vsix
+server/*.js
+node_modules/esbuild/**

@@ -5,13 +5,31 @@ const vscode = require("vscode");
 const INCLUDE_GLOB = "**/*.{tp,tap}";
 const DEFAULT_EXCLUDE = "**/build/**";
 
-const BUILTINS = new Set(["print", "min", "max", "abs", "square"]);
+// Prelude (std/prelude.tp) is auto-loaded, so these are the only functions
+// available without an import. min/max/abs/square live in std.math and are
+// deliberately not treated as builtins here.
+const BUILTINS = new Set([
+    "print", "panic", "exit",
+    "is_ok", "is_err", "unwrap_or", "unwrap", "expect"
+]);
+
+const BUILTIN_SIGNATURES = {
+    print: "fn print(template: String, ...): i32",
+    panic: "fn panic(message: String): i32",
+    exit: "fn exit(code: i32): i32",
+    is_ok: "fn is_ok<T, E>(value: Result<T, E>): bool",
+    is_err: "fn is_err<T, E>(value: Result<T, E>): bool",
+    unwrap_or: "fn unwrap_or<T, E>(value: Result<T, E>, fallback: T): T",
+    unwrap: "fn unwrap<T>(value: Result<T, String>): T",
+    expect: "fn expect<T>(value: Result<T, String>, message: String): T"
+};
 
 const BUILTIN_TYPES = new Set([
     "int", "uint",
     "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i128", "u128",
     "f32", "f64",
-    "bool", "string", "array"
+    "bool", "char", "String", "c_string",
+    "Result" // prelude enum, visible in every file without an import
 ]);
 
 const MAX_SIGNATURE_LINES = 6;
@@ -25,6 +43,7 @@ const LET_RE = new RegExp(`\\blet\\s+${NAME}${OPTIONAL_TYPE}`, "g");
 const CONST_RE = new RegExp(`\\bconst\\s+${NAME}${OPTIONAL_TYPE}`, "g");
 const STRUCT_RE = new RegExp(`\\bstruct\\s+${NAME}`, "g");
 const ENUM_RE = new RegExp(`\\benum\\s+${NAME}`, "g");
+const TRAIT_RE = new RegExp(`\\btrait\\s+${NAME}`, "g");
 const PARAM_LIST_RE = /\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g;
 const PARAM_RE = /([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_]*)/g;
 const IDENT_RE = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
@@ -34,7 +53,8 @@ const DECL_PATTERNS = [
     { pattern: LET_RE, kind: vscode.SymbolKind.Variable, detail: "let", typed: true },
     { pattern: CONST_RE, kind: vscode.SymbolKind.Constant, detail: "const", typed: true },
     { pattern: STRUCT_RE, kind: vscode.SymbolKind.Struct, detail: "struct" },
-    { pattern: ENUM_RE, kind: vscode.SymbolKind.Enum, detail: "enum" }
+    { pattern: ENUM_RE, kind: vscode.SymbolKind.Enum, detail: "enum" },
+    { pattern: TRAIT_RE, kind: vscode.SymbolKind.Interface, detail: "trait" }
 ];
 
 class SymbolIndex {
@@ -482,7 +502,11 @@ function builtinHover(name) {
     if (!BUILTINS.has(name) && !BUILTIN_TYPES.has(name)) return undefined;
 
     const markdown = new vscode.MarkdownString();
-    markdown.appendCodeblock(BUILTINS.has(name) ? `fn ${name}(...)` : `${name} (builtin type)`, "tap");
+    if (BUILTINS.has(name)) {
+        markdown.appendCodeblock(BUILTIN_SIGNATURES[name] || `fn ${name}(...)`, "tap");
+    } else {
+        markdown.appendCodeblock(`${name} (builtin type)`, "tap");
+    }
     return new vscode.Hover(markdown);
 }
 
@@ -494,6 +518,7 @@ function kindLabel(kind, symbol) {
         case vscode.SymbolKind.Constant: return "constant";
         case vscode.SymbolKind.Struct: return "struct";
         case vscode.SymbolKind.Enum: return "enum";
+        case vscode.SymbolKind.Interface: return "trait";
         default: return "declaration";
     }
 }
