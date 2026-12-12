@@ -64,8 +64,9 @@ cross-file references:
 - `F12` or `Ctrl+click` — go to definition, including imported functions and
   types (`math.square` resolves through `import std.math`)
 - `Shift+F12` — find all references across the workspace
-- Hover — compiler signatures (for example `fn main(): i32`), struct / enum
-  members, and prelude builtins such as `print` and `unwrap`
+- Hover — compiler signatures (for example `fn main(): i32`), the declared type
+  of a variable or parameter (`let total: i32`, `items: Vec<i32>`, `slot: &mut i32`),
+  struct / enum members, and prelude builtins such as `print` and `unwrap`
 - Completion — keywords, builtin functions/types, declarations and local
   variables in the file, and module members after `alias.` (triggered by typing
   or `.`)
@@ -159,7 +160,7 @@ vsce package
 This creates a file like:
 
 ```text
-tap-vscode-plugin-0.2.6.vsix
+tap-vscode-plugin-0.2.7.vsix
 ```
 
 ### Install the Packaged Extension
@@ -167,7 +168,7 @@ tap-vscode-plugin-0.2.6.vsix
 Install the generated VSIX from the command line:
 
 ```bash
-code --install-extension tap-vscode-plugin-0.2.6.vsix
+code --install-extension tap-vscode-plugin-0.2.7.vsix
 ```
 
 You can also install it from VS Code with `Extensions: Install from VSIX...`.

@@ -53,6 +53,24 @@ const KIND_LABEL = {
 // 只有 param 和 def 类型的作用域是局部的；其余都可视作顶层声明。
 const LOCAL_KINDS = new Set(["param"]);
 
+// 局部声明的悬停标题：dump 里的 decl 字段是 let / const / param。
+const DECL_LABEL = {
+    let: "local variable",
+    const: "constant",
+    param: "parameter"
+};
+
+// 字段、参数、常量的 detail 只存类型（`i32`），单独显示没有信息量，
+// 补上名字才看得懂：`x: i32`、`p: Point`、`const MAX: i32`。
+const DETAIL_IS_TYPE_ONLY = new Set(["field", "param"]);
+
+function declarationText(symbol) {
+    const detail = symbol.detail || "";
+    if (symbol.kind === "const") return `const ${symbol.name}: ${detail || "?"}`;
+    if (DETAIL_IS_TYPE_ONLY.has(symbol.kind)) return `${symbol.name}: ${detail || "?"}`;
+    return detail || symbol.name;
+}
+
 function leaf(name) {
     if (typeof name !== "string" || !name) return "";
     const parts = name.split(".");
@@ -394,7 +412,7 @@ class TapIndex {
         return dedupe(locations);
     }
 
-    hover(fsPath, position, word) {
+    hover(fsPath, position, word, lines) {
         const found = this.definitions(fsPath, position, word);
         const name = leaf(word);
         const blocks = [];
@@ -404,7 +422,7 @@ class TapIndex {
                 const label = KIND_LABEL[symbol.kind] || symbol.kind || "declaration";
                 const location = `${this.relative(found.file.file)}:${symbol.line}`;
                 let text = `_${label}_ — \`${location}\`\n\n`
-                    + codeBlock(symbol.detail || symbol.name);
+                    + codeBlock(declarationText(symbol));
 
                 const members = found.file.symbols.filter(
                     (member) => member.container === symbol.name
@@ -417,9 +435,19 @@ class TapIndex {
                 }
                 blocks.push(text);
             }
-            for (const occurrence of found.occurrences || []) {
-                blocks.push(`_local_ — \`${this.relative(found.file.file)}:${occurrence.line}\`\n\n`
-                    + codeBlock(occurrence.name));
+
+            // 局部变量：显示它声明时写下来的类型（`let value: i32`），
+            // 光标落在使用处时回溯到最近的那个声明，同名遮蔽也不会串。
+            const defs = found.occurrences || [];
+            if (defs.length) {
+                const declaration = this.declarationFor(found.file, name, position, defs, lines) || defs[0];
+                const decl = declaration.decl || "let";
+                const label = DECL_LABEL[decl] || "local";
+                const location = `${this.relative(found.file.file)}:${declaration.line}`;
+                const text = declaration.type
+                    ? `${decl} ${declaration.name}: ${declaration.type}`
+                    : declaration.name;
+                blocks.push(`_${label}_ — \`${location}\`\n\n` + codeBlock(text));
             }
         }
 
@@ -432,6 +460,45 @@ class TapIndex {
         }
 
         return blocks.length ? blocks.join("\n\n---\n\n") : undefined;
+    }
+
+    // 局部声明的挑选：优先同容器的定义，再按缩进排掉已经离开作用域的那些
+    // （`if` 块里遮蔽的 `let total: i64` 不该出现在块后面的 `return total` 上），
+    // 最后取位置不晚于光标的最靠后一个。拿不到源码文本时只按位置兜底。
+    declarationFor(file, name, position, defs, lines) {
+        // dump 的行列是 1-based，这里统一换成 0-based 再和 LSP 的 position 比。
+        const candidates = (defs || [])
+            .filter((occurrence) => leaf(occurrence.name) === name)
+            .map((occurrence) => ({
+                occurrence,
+                line: (Number(occurrence.line) || 1) - 1,
+                column: (Number(occurrence.column) || 1) - 1
+            }))
+            .sort((a, b) => (a.line - b.line) || (a.column - b.column));
+        if (!candidates.length) return undefined;
+
+        const at = this.matchAt(file, position, "");
+        const container = at && at.item ? at.item.container : undefined;
+        const scoped = container
+            ? candidates.filter((candidate) => candidate.occurrence.container === container)
+            : [];
+        const pool = scoped.length ? scoped : candidates;
+
+        const indentOf = (lineIndex) => {
+            const text = Array.isArray(lines) ? lines[lineIndex] : undefined;
+            return typeof text === "string" ? text.length - text.trimStart().length : undefined;
+        };
+        const cursorIndent = indentOf(position.line);
+        const visible = pool.filter((candidate) => {
+            if (candidate.line > position.line) return false; // 还没声明
+            if (candidate.line === position.line && candidate.column > position.character) return false;
+            const indent = indentOf(candidate.line);
+            return indent === undefined || cursorIndent === undefined || indent <= cursorIndent;
+        });
+
+        // 已按位置排序，最后一个可达的就是最近的那个声明。
+        const reachable = visible.length ? visible : pool;
+        return reachable[reachable.length - 1].occurrence;
     }
 
     // 补全候选。prefix 是光标前的标识符片段，qualifier 是 `alias.` / `Type.` 的限定名。
@@ -476,7 +543,8 @@ class TapIndex {
             for (const occurrence of file.occurrences) {
                 if (occurrence.role !== "def") continue;
                 if (!matches(leaf(occurrence.name))) continue;
-                add(leaf(occurrence.name), "variable", undefined);
+                add(leaf(occurrence.name), "variable",
+                    occurrence.type ? `${occurrence.name}: ${occurrence.type}` : undefined);
             }
             for (const imp of file.imports) {
                 const alias = imp.alias || (typeof imp.module === "string" ? leaf(imp.module) : undefined);

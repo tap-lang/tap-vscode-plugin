@@ -614,7 +614,9 @@ connection.onHover(async (params) => {
     await ready;
     const context = contextOf(params);
     if (!context.word) return null;
-    const value = index.hover(context.fsPath, params.position, context.word);
+    const document = documents.get(params.textDocument.uri);
+    const lines = document ? document.getText().split(/\r?\n/) : undefined;
+    const value = index.hover(context.fsPath, params.position, context.word, lines);
     if (!value) return null;
     return { contents: { kind: MarkupKind.Markdown, value } };
 });

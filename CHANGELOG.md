@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.7] - 2026-12-13
+
+- Hover shows the declared type of local variables and parameters: `let total: i32`,
+  `slot: &mut i32`, `items: Vec<i32>`, `grid: [i32; 4]`, `nested: Vec<Vec<i32>>`.
+  The compiler's `--dump-symbols` now emits `decl` (`let` / `const` / `param`) and
+  `type` on definition occurrences.
+- Hovering a use goes back to the nearest declaration, ignoring same-named
+  variables that already left their block (indentation-aware), and fields,
+  parameters and constants now read `x: i32` instead of a bare type.
+- Completion detail for locals shows the type as well.
+
 ## [0.2.6] - 2026-12-13
 
 - Fix `tap: Emit LLVM IR`: the default arguments were `-ir`, which the compiler

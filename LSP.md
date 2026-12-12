@@ -3,7 +3,7 @@
 本文记录 VS Code 插件中 Language Server 的**已有能力**与**待办事项**，作为后续迭代的基线。
 对应代码：`server/index.js`（索引层）、`server/server.js`（协议层）、`extension.js`（客户端与命令），
 以及两侧共用的 `diagnostics.js`（诊断解析）与 `folding.js`（折叠范围）。
-当前版本：`0.2.6`。
+当前版本：`0.2.7`。
 
 ## 架构
 
@@ -34,7 +34,7 @@ tap 编译器
 | 定义跳转 | `definitionProvider` | `F12`；支持跨文件，如 `math.square` → `std/math.tp` |
 | 类型定义 | `typeDefinitionProvider` | 复用同名 `struct`/`enum` 定义兜底（dump 不含类型注解） |
 | 查找引用 | `referencesProvider` | `Shift+F12`；顶层符号跨文件搜索，局部符号限定本文件 |
-| 悬停 | `hoverProvider` | 编译器真实签名、成员列表、文件行号；内建函数/类型兜底 |
+| 悬停 | `hoverProvider` | 编译器真实签名、变量/参数的声明类型（`let total: i32`）、成员列表、文件行号；内建函数/类型兜底 |
 | 补全 | `completionProvider` | 关键字、内建函数/类型、当前文件声明、局部定义、import 别名；`alias.` 成员补全跨模块解析 |
 | 签名帮助 | `signatureHelpProvider` | 调用处显示参数签名与当前参数位置（自定义函数 + 内建函数） |
 | 重命名 | `renameProvider`（含 prepare） | `F2` 跨文件重命名声明与引用；局部符号限定所属函数；拒绝内建符号 |
@@ -72,6 +72,18 @@ tap 编译器
   留下缺 `]` / `}` 的 JSON），此时回收已写出的完整文件对象，并在日志里提示升级。
 - 生命周期：启动与配置变更时全量重建；`didOpen` / `didSave` / `didChangeWatchedFiles`
   单文件刷新；更新队列串行化避免竞态。
+
+### 悬停里的类型（0.2.7）
+
+- 编译器在 `def` 类 occurrence 上多导两个字段：`decl`（`let` / `const` / `param`）与
+  `type`（源码里**写出来的**标注，泛型带实参，如 `Vec<Vec<i32>>`、`[i32; 4]`、`&mut i32`）。
+- 悬停一个使用处时，`declarationFor()` 会回溯到最近的声明：先按 `container`（所在函数）
+  过滤，再用缩进排掉已经离开作用域的同名声明（`if` 块里遮蔽的 `let total: i64` 不会
+  串到块后面的 `return total`），最后取位置不晚于光标的最后一个。
+- 字段 / 参数 / 常量不再只显示裸类型：`x: i32`、`p: Point`、`const LIMIT: i32`。
+  补全里局部变量也带 `name: type`。
+- 已知限制：只显示标注类型，不做推断 —— `let n = 10` 只显示 `let n`。字面量在 tap 里是
+  多态的（`10` 既能当 `i32` 也能当 `i64`），导出阶段给不出确定类型，硬猜会误导。
 
 ### 扩展侧保留（非 LSP）
 
@@ -124,6 +136,7 @@ tap 编译器
 cd /path/to/tap-lang/tap-vscode-plugin
 node /tmp/lsp-e2e.js                       # 定义/引用/hover/大纲/工作区符号/内建函数
 node /tmp/lsp-completion-e2e.js            # 补全 / 签名帮助
+node /tmp/lsp-hover-type-e2e.js            # 悬停类型：let/参数/泛型/数组/借用/遮蔽/字段/常量
 node /tmp/lsp-rename-e2e.js                # 重命名 / 文档高亮
 node /tmp/lsp-fold-diag-e2e.js             # 折叠范围 / 服务器诊断发布与清除
 node /tmp/lsp-no-check-test.js             # 老编译器（无 `check`）不发布诊断

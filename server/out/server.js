@@ -9414,6 +9414,18 @@ var require_server2 = __commonJS({
       param: "parameter"
     };
     var LOCAL_KINDS = /* @__PURE__ */ new Set(["param"]);
+    var DECL_LABEL = {
+      let: "local variable",
+      const: "constant",
+      param: "parameter"
+    };
+    var DETAIL_IS_TYPE_ONLY = /* @__PURE__ */ new Set(["field", "param"]);
+    function declarationText(symbol) {
+      const detail = symbol.detail || "";
+      if (symbol.kind === "const") return `const ${symbol.name}: ${detail || "?"}`;
+      if (DETAIL_IS_TYPE_ONLY.has(symbol.kind)) return `${symbol.name}: ${detail || "?"}`;
+      return detail || symbol.name;
+    }
     function leaf2(name) {
       if (typeof name !== "string" || !name) return "";
       const parts = name.split(".");
@@ -9705,7 +9717,7 @@ var require_server2 = __commonJS({
         }
         return dedupe(locations);
       }
-      hover(fsPath, position, word) {
+      hover(fsPath, position, word, lines) {
         const found = this.definitions(fsPath, position, word);
         const name = leaf2(word);
         const blocks = [];
@@ -9715,7 +9727,7 @@ var require_server2 = __commonJS({
             const location = `${this.relative(found.file.file)}:${symbol.line}`;
             let text = `_${label}_ \u2014 \`${location}\`
 
-` + codeBlock(symbol.detail || symbol.name);
+` + codeBlock(declarationText(symbol));
             const members = found.file.symbols.filter(
               (member) => member.container === symbol.name && ["field", "variant", "method"].indexOf(member.kind) >= 0
             );
@@ -9724,10 +9736,16 @@ var require_server2 = __commonJS({
             }
             blocks.push(text);
           }
-          for (const occurrence of found.occurrences || []) {
-            blocks.push(`_local_ \u2014 \`${this.relative(found.file.file)}:${occurrence.line}\`
+          const defs = found.occurrences || [];
+          if (defs.length) {
+            const declaration = this.declarationFor(found.file, name, position, defs, lines) || defs[0];
+            const decl = declaration.decl || "let";
+            const label = DECL_LABEL[decl] || "local";
+            const location = `${this.relative(found.file.file)}:${declaration.line}`;
+            const text = declaration.type ? `${decl} ${declaration.name}: ${declaration.type}` : declaration.name;
+            blocks.push(`_${label}_ \u2014 \`${location}\`
 
-` + codeBlock(occurrence.name));
+` + codeBlock(text));
           }
         }
         if (!blocks.length && name) {
@@ -9738,6 +9756,34 @@ var require_server2 = __commonJS({
           }
         }
         return blocks.length ? blocks.join("\n\n---\n\n") : void 0;
+      }
+      // 局部声明的挑选：优先同容器的定义，再按缩进排掉已经离开作用域的那些
+      // （`if` 块里遮蔽的 `let total: i64` 不该出现在块后面的 `return total` 上），
+      // 最后取位置不晚于光标的最靠后一个。拿不到源码文本时只按位置兜底。
+      declarationFor(file, name, position, defs, lines) {
+        const candidates = (defs || []).filter((occurrence) => leaf2(occurrence.name) === name).map((occurrence) => ({
+          occurrence,
+          line: (Number(occurrence.line) || 1) - 1,
+          column: (Number(occurrence.column) || 1) - 1
+        })).sort((a, b) => a.line - b.line || a.column - b.column);
+        if (!candidates.length) return void 0;
+        const at = this.matchAt(file, position, "");
+        const container = at && at.item ? at.item.container : void 0;
+        const scoped = container ? candidates.filter((candidate) => candidate.occurrence.container === container) : [];
+        const pool = scoped.length ? scoped : candidates;
+        const indentOf = (lineIndex) => {
+          const text = Array.isArray(lines) ? lines[lineIndex] : void 0;
+          return typeof text === "string" ? text.length - text.trimStart().length : void 0;
+        };
+        const cursorIndent = indentOf(position.line);
+        const visible = pool.filter((candidate) => {
+          if (candidate.line > position.line) return false;
+          if (candidate.line === position.line && candidate.column > position.character) return false;
+          const indent = indentOf(candidate.line);
+          return indent === void 0 || cursorIndent === void 0 || indent <= cursorIndent;
+        });
+        const reachable = visible.length ? visible : pool;
+        return reachable[reachable.length - 1].occurrence;
       }
       // 补全候选。prefix 是光标前的标识符片段，qualifier 是 `alias.` / `Type.` 的限定名。
       // 返回 { label, kind, detail }，kind 用字符串，LSP CompletionItemKind 映射交给 server 层。
@@ -9775,7 +9821,11 @@ var require_server2 = __commonJS({
           for (const occurrence of file.occurrences) {
             if (occurrence.role !== "def") continue;
             if (!matches(leaf2(occurrence.name))) continue;
-            add(leaf2(occurrence.name), "variable", void 0);
+            add(
+              leaf2(occurrence.name),
+              "variable",
+              occurrence.type ? `${occurrence.name}: ${occurrence.type}` : void 0
+            );
           }
           for (const imp of file.imports) {
             const alias = imp.alias || (typeof imp.module === "string" ? leaf2(imp.module) : void 0);
@@ -10779,7 +10829,9 @@ connection.onHover(async (params) => {
   await ready;
   const context = contextOf(params);
   if (!context.word) return null;
-  const value = index.hover(context.fsPath, params.position, context.word);
+  const document = documents.get(params.textDocument.uri);
+  const lines = document ? document.getText().split(/\r?\n/) : void 0;
+  const value = index.hover(context.fsPath, params.position, context.word, lines);
   if (!value) return null;
   return { contents: { kind: MarkupKind.Markdown, value } };
 });

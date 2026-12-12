@@ -56,7 +56,8 @@ tap 编程语言的 VS Code 扩展。
 - `F12` 或 `Ctrl+click` — 跳转到定义，包括导入的函数和类型
   （`math.square` 通过 `import std.math` 解析）
 - `Shift+F12` — 在整个工作区查找所有引用
-- 悬停 — 编译器签名（如 `fn main(): i32`）、结构体/枚举成员，
+- 悬停 — 编译器签名（如 `fn main(): i32`）、变量与参数声明时的类型
+  （`let total: i32`、`items: Vec<i32>`、`slot: &mut i32`）、结构体/枚举成员，
   以及 prelude 内建函数（如 `print` 和 `unwrap`）
 - 代码补全 — 关键字、内建函数/类型、当前文件的声明与局部变量，
   以及 `alias.` 后的模块成员（输入时或输入 `.` 触发）
@@ -137,7 +138,7 @@ vsce package
 这会生成类似下面的文件：
 
 ```text
-tap-vscode-plugin-0.2.6.vsix
+tap-vscode-plugin-0.2.7.vsix
 ```
 
 ### 安装打包好的扩展
@@ -145,7 +146,7 @@ tap-vscode-plugin-0.2.6.vsix
 通过命令行安装生成的 VSIX：
 
 ```bash
-code --install-extension tap-vscode-plugin-0.2.6.vsix
+code --install-extension tap-vscode-plugin-0.2.7.vsix
 ```
 
 也可以在 VS Code 中通过"扩展：从 VSIX 安装..."来安装。
